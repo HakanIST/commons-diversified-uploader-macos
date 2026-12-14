@@ -1,7 +1,13 @@
 import SwiftUI
 
+/// Tek pencereli uygulama: pencere kapanınca çıkılır, böylece penceresiz ve yeniden açılamayan bir uygulama kalmaz.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
 @main
 struct UploaderApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel()
     @State private var showSplash = true
 
@@ -23,6 +29,7 @@ struct UploaderApp: App {
                 #endif
                 await model.restore()
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.saveNow() }
         }
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unified)

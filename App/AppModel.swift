@@ -148,6 +148,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Bekleyen kaydı hemen yazar; uygulama kapanırken çağrılır.
+    func saveNow() {
+        guard saveTask != nil, let folder else { return }
+        saveTask?.cancel()
+        saveTask = nil
+        try? project.save(folder: folder)
+    }
+
     // MARK: Hesaplanan satırlar
 
     private func players(for record: PhotoRecord) -> [MatchedPlayer] {
