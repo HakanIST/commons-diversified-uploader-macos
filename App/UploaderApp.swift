@@ -33,6 +33,14 @@ struct UploaderApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowToolbarStyle(.unified)
-        .commands { CommandGroup(replacing: .newItem) { Button("Klasör Aç…") { model.chooseFolder() }.keyboardShortcut("o") } }
+        .commands {
+            CommandGroup(replacing: .newItem) { Button("Klasör Aç…") { model.chooseFolder() }.keyboardShortcut("o") }
+            // Yardım kitabı yok; boş "Yardım kullanılamıyor" uyarısı yerine çalışan bağlantılar.
+            CommandGroup(replacing: .help) {
+                Link("Kullanım Kılavuzu", destination: URL(string: "https://github.com/HakanIST/commons-diversified-uploader-macos#readme")!)
+                Link("Gizlilik Politikası", destination: URL(string: "https://github.com/HakanIST/commons-diversified-uploader-macos/blob/main/PRIVACY.md")!)
+                Link("Sorun Bildir", destination: URL(string: "https://github.com/HakanIST/commons-diversified-uploader-macos/issues")!)
+            }
+        }
     }
 }
