@@ -156,23 +156,38 @@ public actor CommonsClient {
     }
 
     /// Dosyayı parçalar hâlinde Commons'ın geçici (yalnızca yükleyene görünen) alanına gönderir.
-    private func stash(file: URL, filename: String, progress: (@Sendable (Double) -> Void)?) async throws -> (fileKey: String?, warnings: [String: Any]) {
+    /// - Parameter resume: Yarıda kalmış bir yüklemenin anahtarı ve gönderilmiş bayt sayısı; kabul edilmezse baştan başlanır.
+    /// - Parameter checkpoint: Her parçadan sonra anahtar ve yeni konumla çağrılır.
+    private func stash(file: URL, filename: String, resume: (fileKey: String, offset: Int)? = nil, maxChunks: Int? = nil,
+                       checkpoint: (@Sendable (String, Int, Int) -> Void)? = nil,
+                       progress: (@Sendable (Double) -> Void)?) async throws -> (fileKey: String?, warnings: [String: Any]) {
         guard csrf != nil else { throw HTTP.Failure(message: L("Önce Commons oturumu açın")) }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         let size = try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int ?? 0
         var offset = 0, fileKey: String?
         var warnings: [String: Any] = [:]
-        while offset < size {
+        if let resume, resume.offset > 0, resume.offset < size { offset = resume.offset; fileKey = resume.fileKey }
+        var resuming = offset > 0, sent = 0
+        while offset < size, sent < maxChunks ?? .max {
             try Task.checkCancellation()
+            try handle.seek(toOffset: UInt64(offset))
             let chunk = try handle.read(upToCount: Self.chunkSize) ?? Data()
             guard !chunk.isEmpty else { break }
             var fields = ["stash": "1", "filename": filename, "filesize": String(size), "offset": String(offset)]
             if let fileKey { fields["filekey"] = fileKey }
-            let r = try await uploadCall(fields, chunk: chunk)
+            let r: [String: Any]
+            do { r = try await uploadCall(fields, chunk: chunk) } catch let failure as HTTP.Failure where resuming {
+                // Geçici dosyanın süresi dolmuş ya da konum uyuşmuyor: baştan gönder.
+                _ = failure
+                offset = 0; fileKey = nil; resuming = false
+                continue
+            }
+            resuming = false
             fileKey = r["filekey"] as? String ?? fileKey
             for (k, v) in r["warnings"] as? [String: Any] ?? [:] { warnings[k] = v }
-            offset += chunk.count
+            offset += chunk.count; sent += 1
+            if let fileKey { checkpoint?(fileKey, offset, size) }
             progress?(Double(offset) / Double(max(size, 1)))
         }
         return (fileKey, warnings)
@@ -180,16 +195,15 @@ public actor CommonsClient {
 
     /// Yayımlamadan sınama: dosyayı yalnızca geçici alana gönderir ve Commons'ın uyarılarını döndürür.
     /// Geçici dosyalar herkese açık değildir ve kendiliğinden silinir.
-    public func stashOnly(file: URL, filename: String) async throws -> (stashed: Bool, warnings: [String]) {
-        let (fileKey, warnings) = try await stash(file: file, filename: filename, progress: nil)
-        return (fileKey != nil, warnings.keys.sorted())
+    public func stashOnly(file: URL, filename: String, resume: (fileKey: String, offset: Int)? = nil, maxChunks: Int? = nil) async throws -> (fileKey: String?, offset: Int, chunks: Int, warnings: [String]) {
+        let last = Checkpoint()
+        let (fileKey, warnings) = try await stash(file: file, filename: filename, resume: resume, maxChunks: maxChunks, checkpoint: { _, offset, _ in last.offset = offset; last.chunks += 1 }, progress: nil)
+        return (fileKey, last.offset, last.chunks, warnings.keys.sorted())
     }
 
-    /// Dosyayı parçalar hâlinde yükler. Engelleyici uyarı varsa yayımlamaz.
-    public func upload(file: URL, filename: String, text: String, comment: String, progress: (@Sendable (Double) -> Void)? = nil) async throws -> UploadOutcome {
-        let (fileKey, warnings) = try await stash(file: file, filename: filename, progress: progress)
-        if let reason = Self.describe(warnings) { return .blocked(reason: reason) }
-        guard let fileKey else { throw HTTP.Failure(message: L("Yükleme başlatılamadı")) }
+    private final class Checkpoint: @unchecked Sendable { var offset = 0; var chunks = 0 }
+
+    private func publish(fileKey: String, filename: String, text: String, comment: String) async throws -> UploadOutcome {
         let r = try await uploadCall(["filekey": fileKey, "filename": filename, "text": text, "comment": comment])
         guard r["result"] as? String == "Success" else {
             if let w = r["warnings"] as? [String: Any] { return .blocked(reason: Self.describe(w) ?? L("Uyarı: \(w.keys.sorted().joined(separator: ", "))")) }
@@ -202,16 +216,32 @@ public actor CommonsClient {
         return .success(title: title, pageID: page?["pageid"] as? Int, url: page?["canonicalurl"] as? String)
     }
 
+    /// Dosyayı parçalar hâlinde yükler. Engelleyici uyarı varsa yayımlamaz.
+    /// - Parameter resume: Önceki denemeden kalan geçici dosya. Tamamı gönderilmişse doğrudan yayımlanır,
+    ///   yarım kalmışsa kaldığı yerden sürer; Commons kabul etmezse baştan gönderilir.
+    public func upload(file: URL, filename: String, text: String, comment: String, resume: (fileKey: String, offset: Int)? = nil,
+                       checkpoint: (@Sendable (String, Int, Int) -> Void)? = nil, progress: (@Sendable (Double) -> Void)? = nil) async throws -> UploadOutcome {
+        let size = try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int ?? 0
+        if let resume, resume.offset >= size, size > 0 {
+            if let outcome = try? await publish(fileKey: resume.fileKey, filename: filename, text: text, comment: comment) { return outcome }
+        }
+        let (fileKey, warnings) = try await stash(file: file, filename: filename, resume: resume, checkpoint: checkpoint, progress: progress)
+        if let reason = Self.describe(warnings) { return .blocked(reason: reason) }
+        guard let fileKey else { throw HTTP.Failure(message: L("Yükleme başlatılamadı")) }
+        return try await publish(fileKey: fileKey, filename: filename, text: text, comment: comment)
+    }
+
+    /// Dosyaya yapılandırılmış veri ekler (bkz. `StructuredData`).
+    public func addStatements(pageID: Int, claims: [[String: Any]], summary: String) async throws {
+        guard !claims.isEmpty else { return }
+        let data = String(data: try JSONSerialization.data(withJSONObject: ["claims": claims]), encoding: .utf8)!
+        let d = try await post(["action": "wbeditentity", "id": "M\(pageID)", "data": data, "token": csrf ?? "", "summary": summary])
+        if let e = Self.apiError(d) { throw HTTP.Failure(message: e) }
+    }
+
     /// Yapılandırılmış veri: dosyada görünen kişiler (P180).
     public func addDepicts(pageID: Int, qids: [String]) async throws {
-        guard !qids.isEmpty else { return }
-        let claims: [[String: Any]] = qids.compactMap { q in
-            guard let n = Int(q.dropFirst()) else { return nil }
-            return ["type": "statement", "rank": "normal", "mainsnak": ["snaktype": "value", "property": "P180", "datavalue": ["type": "wikibase-entityid", "value": ["entity-type": "item", "numeric-id": n, "id": q]]]]
-        }
-        let data = String(data: try JSONSerialization.data(withJSONObject: ["claims": claims]), encoding: .utf8)!
-        let d = try await post(["action": "wbeditentity", "id": "M\(pageID)", "data": data, "token": csrf ?? "", "summary": "Added depicted people"])
-        if let e = Self.apiError(d) { throw HTTP.Failure(message: e) }
+        try await addStatements(pageID: pageID, claims: StructuredData.depicts(qids), summary: "Added depicted people")
     }
 
     public func createCategory(_ name: String, text: String) async throws {

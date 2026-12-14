@@ -17,3 +17,4 @@
 "Görüntü açılamadı: %@" = "Could not open the image: %@";
 "Model indirilemedi: %@" = "Could not download the model: %@";
 "Wikidata ögesi bulunamadı: %@" = "Wikidata item not found: %@";
+"Dosya yükleme için hazırlanamadı: %@" = "Could not prepare the file for upload: %@";

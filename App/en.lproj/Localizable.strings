@@ -148,3 +148,8 @@
 "Kullanım Kılavuzu" = "User Guide";
 "Gizlilik Politikası" = "Privacy Policy";
 "Sorun Bildir" = "Report a Problem";
+"Yüklendi, ancak yapılandırılmış veri eklenemedi: %@" = "Uploaded, but the structured data could not be added: %@";
+"Konum bilgisini (GPS) dosyalardan çıkar" = "Remove location (GPS) from the files";
+"Açıksa çekim konumu yüklenen dosyaya ve sayfasına yazılmaz. Klasördeki özgün dosyalar değişmez." = "When on, the place where the photo was taken is not written to the uploaded file or its page. The original files in the folder are not changed.";
+"%lld yarım kalan yükleme kaldığı yerden sürecek." = "%lld interrupted uploads will continue where they stopped.";
+"HEIC dosyaları Commons kabul etmediği için JPEG'e çevrilerek yüklenir." = "Commons does not accept HEIC files, so they are converted to JPEG for upload.";

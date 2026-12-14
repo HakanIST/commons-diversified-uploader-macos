@@ -137,12 +137,14 @@ public enum PageBuilder {
         return matchTitle.isEmpty ? list : "\(list), \(matchTitle)"
     }
 
-    public static func wikitext(descriptionTr: String, descriptionEn: String, date: String?, author: String, license: String, categories: [String]) -> String {
+    public static func wikitext(descriptionTr: String, descriptionEn: String, date: String?, author: String, license: String, categories: [String], latitude: Double? = nil, longitude: Double? = nil) -> String {
         var desc: [String] = []
         if !descriptionTr.isEmpty { desc.append("{{tr|1=\(descriptionTr)}}") }
         if !descriptionEn.isEmpty { desc.append("{{en|1=\(descriptionEn)}}") }
         var seen = Set<String>()
         let cats = categories.filter { !$0.isEmpty && seen.insert($0).inserted }.map { "[[Category:\($0)]]" }.joined(separator: "\n")
+        var location = ""
+        if let latitude, let longitude { location = String(format: "{{Location|%.6f|%.6f}}\n", locale: Locale(identifier: "en_US_POSIX"), latitude, longitude) }
         return """
         =={{int:filedesc}}==
         {{Information
@@ -151,7 +153,7 @@ public enum PageBuilder {
         |source={{own}}
         |author=\(author)
         }}
-
+        \(location)
         =={{int:license-header}}==
         {{self|\(license)}}
 

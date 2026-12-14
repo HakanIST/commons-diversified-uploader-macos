@@ -69,13 +69,34 @@ case "stash":
             let client = CommonsClient(auth: auth)
             let name = try await client.login()
             print("oturum:", name.isEmpty ? "-" : "açıldı")
+            let file = URL(fileURLWithPath: args[1])
+            let size = (try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
             let start = Date()
-            let r = try await client.stashOnly(file: URL(fileURLWithPath: args[1]), filename: args[2])
-            print("geçici alana gönderildi:", r.stashed, "| uyarılar:", r.warnings.isEmpty ? "yok" : r.warnings.joined(separator: ","), "| süre:", Int(Date().timeIntervalSince(start)), "sn")
+            if args.count > 3, args[3] == "resume" {
+                // İlk parçadan sonra kes, sonra kaldığı yerden sürdür.
+                let first = try await client.stashOnly(file: file, filename: args[2], maxChunks: 1)
+                print("ilk parça gönderildi:", first.offset, "/", size)
+                guard let key = first.fileKey else { print("anahtar yok"); exit(1) }
+                let rest = try await client.stashOnly(file: file, filename: args[2], resume: (key, first.offset))
+                print("sürdürüldü | bu turda gönderilen parça:", rest.chunks, "| beklenen:", Int((Double(size - first.offset) / Double(CommonsClient.chunkSize)).rounded(.up)), "| son konum:", rest.offset, "/", size, "| uyarılar:", rest.warnings.isEmpty ? "yok" : rest.warnings.joined(separator: ","))
+            } else {
+                let r = try await client.stashOnly(file: file, filename: args[2])
+                print("geçici alana gönderildi:", r.fileKey != nil, "| uyarılar:", r.warnings.isEmpty ? "yok" : r.warnings.joined(separator: ","), "| süre:", Int(Date().timeIntervalSince(start)), "sn")
+            }
         } catch { print("hata:", error.localizedDescription) }
         sem.signal()
     }
     sem.wait()
+case "prepare":
+    // cdu-cli prepare <fotoğraf> [strip]: yükleme için hazırlanan dosyayı ve üst verisini gösterir
+    let url = URL(fileURLWithPath: args[1])
+    print("özgün:", UploadPreparer.metadata(url))
+    let p = try UploadPreparer.prepare(url, stripLocation: args.count > 2)
+    print("hazır:", p.url.path, "geçici:", p.temporary, UploadPreparer.metadata(p.url))
+case "claims":
+    // cdu-cli claims: örnek yapılandırılmış veriyi JSON olarak yazar
+    let claims = StructuredData.depicts(["Q42"]) + StructuredData.fileFacts(date: "2026-11-20 19:30:00", latitude: 41.0431, longitude: 29.0061, username: "Example User", license: "cc-by-sa-4.0")
+    print(String(data: try JSONSerialization.data(withJSONObject: claims, options: [.sortedKeys]), encoding: .utf8)!)
 default:
     print("bilinmeyen komut"); exit(2)
 }

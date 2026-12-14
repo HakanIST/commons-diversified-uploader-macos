@@ -46,6 +46,10 @@ struct PhotoRow: Identifiable, Equatable {
     var uploaded: UploadResult?
     var uploadError: String?
     var error: String?
+    var latitude: Double?
+    var longitude: Double?
+    /// Önceki denemeden geçici alanda kalan veri var; yükleme kaldığı yerden sürer.
+    var pending = false
     var id: String { name }
 }
 
@@ -184,22 +188,30 @@ final class AppModel: ObservableObject {
             let record = project.photos[name]!
             let players = players(for: record)
             let unresolved = record.manual == nil ? (record.analysis.map { Matcher.match($0, teams: m.teams).unresolved } ?? []) : []
-            let ext = (name as NSString).pathExtension.lowercased()
+            // HEIC/HEIF dosyaları yüklenirken JPEG'e çevrilir.
+            let ext = UploadPreparer.uploadExtension(for: name)
             let title = record.title ?? PageBuilder.title(template: m.titleTemplate, players: players, matchTitle: matchTitle, seq: index + 1, ext: ext)
             var seen = Set<String>()
             let categories = (players.compactMap(\.category) + base).filter { !$0.isEmpty && seen.insert($0).inserted }
             return PhotoRow(name: name, include: record.include, analyzed: record.analysis != nil, date: record.date, players: players, unresolved: unresolved,
                             manual: record.manual != nil, title: title, customTitle: record.title != nil, categories: categories,
-                            uploaded: record.uploaded, uploadError: record.uploadError, error: record.error)
+                            uploaded: record.uploaded, uploadError: record.uploadError, error: record.error,
+                            latitude: record.latitude, longitude: record.longitude, pending: record.pending != nil && record.uploaded == nil)
         }
     }
 
-    func wikitext(for row: PhotoRow) -> String {
+    var stripLocation: Bool { project.match.stripLocation ?? false }
+
+    func wikitext(for row: PhotoRow) -> String { wikitext(for: row, date: row.date, latitude: row.latitude, longitude: row.longitude) }
+
+    private func wikitext(for row: PhotoRow, date: String?, latitude: Double?, longitude: Double?) -> String {
         let m = project.match
         let user = username ?? String(localized: "Kullanıcı")
+        let keep = !stripLocation
         return PageBuilder.wikitext(descriptionTr: PageBuilder.describe(row.players, matchTitle: m.title, lang: "tr"),
                                     descriptionEn: PageBuilder.describe(row.players, matchTitle: m.title, lang: "en"),
-                                    date: row.date, author: m.author.isEmpty ? "[[User:\(user)|\(user)]]" : m.author, license: m.license, categories: row.categories)
+                                    date: date, author: m.author.isEmpty ? "[[User:\(user)|\(user)]]" : m.author, license: m.license, categories: row.categories,
+                                    latitude: keep ? latitude : nil, longitude: keep ? longitude : nil)
     }
 
     // MARK: Takımlar
@@ -245,13 +257,15 @@ final class AppModel: ObservableObject {
                     if Task.isCancelled { break }
                     activity = ActivityState(kind: .analysis, message: "\(name) (\(i + 1)/\(names.count))", fraction: Double(i) / Double(names.count))
                     let url = folder.appendingPathComponent(name)
-                    let result = await Task.detached { () -> Result<(PhotoAnalysis, String?), Error> in
-                        Result { (try analyzer.analyze(url), ImageLoader.captureDate(url)) }
+                    let result = await Task.detached { () -> Result<(PhotoAnalysis, PhotoMetadata), Error> in
+                        Result { (try analyzer.analyze(url), UploadPreparer.metadata(url)) }
                     }.value
                     switch result {
-                    case .success(let (analysis, date)):
+                    case .success(let (analysis, meta)):
                         project.photos[name]?.analysis = analysis
-                        project.photos[name]?.date = date
+                        project.photos[name]?.date = meta.date
+                        project.photos[name]?.latitude = meta.latitude
+                        project.photos[name]?.longitude = meta.longitude
                         project.photos[name]?.error = nil
                     case .failure(let error):
                         project.photos[name]?.error = error.localizedDescription
@@ -327,16 +341,44 @@ final class AppModel: ObservableObject {
                 let total = Double(list.count)
                 activity = ActivityState(kind: .upload, message: "\(row.title) (\(i + 1)/\(list.count))", fraction: Double(i) / total)
                 do {
-                    let outcome = try await commons.upload(file: folder.appendingPathComponent(row.name), filename: row.title, text: wikitext(for: row), comment: "Uploaded with Commons Diversified Uploader") { fraction in
+                    let source = folder.appendingPathComponent(row.name)
+                    let strip = match.stripLocation ?? false
+                    // Analiz edilmemiş fotoğraflarda tarih ve konum burada okunur.
+                    let (meta, prepared) = try await Task.detached { (UploadPreparer.metadata(source), try UploadPreparer.prepare(source, stripLocation: strip)) }.value
+                    defer { if prepared.temporary { try? FileManager.default.removeItem(at: prepared.url) } }
+                    let date = row.date ?? meta.date
+                    let size = (try? FileManager.default.attributesOfItem(atPath: prepared.url.path)[.size] as? Int) ?? 0
+                    var resume: (fileKey: String, offset: Int)?
+                    if let p = project.photos[row.name]?.pending, p.resumable(original: !prepared.temporary, size: size, stripLocation: strip) {
+                        resume = (p.fileKey, p.complete ? .max : p.offset)
+                    } else {
+                        project.photos[row.name]?.pending = nil
+                    }
+                    let name = row.name, original = !prepared.temporary
+                    let outcome = try await commons.upload(file: prepared.url, filename: row.title, text: wikitext(for: row, date: date, latitude: meta.latitude, longitude: meta.longitude),
+                                                           comment: "Uploaded with Commons Diversified Uploader", resume: resume,
+                                                           checkpoint: { key, offset, size in
+                        Task { @MainActor in
+                            guard self.project.photos[name]?.uploaded == nil else { return }
+                            self.project.photos[name]?.pending = PendingUpload(fileKey: key, offset: offset, size: size, original: original, stripLocation: strip)
+                        }
+                    }) { fraction in
                         Task { @MainActor in self.activity = ActivityState(kind: .upload, message: "\(row.title) (\(i + 1)/\(list.count))", fraction: (Double(i) + fraction) / total) }
                     }
                     switch outcome {
                     case .success(let title, let pageID, let url):
                         project.photos[row.name]?.uploaded = UploadResult(title: title, url: url)
                         project.photos[row.name]?.uploadError = nil
+                        project.photos[row.name]?.pending = nil
                         if let pageID {
                             do { try await commons.addDepicts(pageID: pageID, qids: row.players.compactMap(\.qid)) } catch {
                                 project.photos[row.name]?.uploadError = String(localized: "Yüklendi, ancak görünen kişiler eklenemedi: \(error.localizedDescription)")
+                            }
+                            // Yazar alanı elle doldurulduysa yaratıcı bilgisi yapılandırılmış veriye yazılmaz.
+                            let facts = StructuredData.fileFacts(date: date, latitude: strip ? nil : meta.latitude, longitude: strip ? nil : meta.longitude,
+                                                                 username: match.author.isEmpty ? username : nil, license: match.license)
+                            do { try await commons.addStatements(pageID: pageID, claims: facts, summary: "Added structured data") } catch {
+                                project.photos[row.name]?.uploadError = String(localized: "Yüklendi, ancak yapılandırılmış veri eklenemedi: \(error.localizedDescription)")
                             }
                         }
                     case .blocked(let reason):

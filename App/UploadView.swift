@@ -34,6 +34,21 @@ struct UploadView: View {
                             .buttonStyle(.borderedProminent).tint(Theme.blue).controlSize(.large)
                             .disabled(model.isBusy || model.username == nil || ready.isEmpty)
                     }
+                    Divider()
+                    Toggle(isOn: Binding(get: { model.stripLocation }, set: { model.project.match.stripLocation = $0 })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Konum bilgisini (GPS) dosyalardan çıkar")
+                            Text("Açıksa çekim konumu yüklenen dosyaya ve sayfasına yazılmaz. Klasördeki özgün dosyalar değişmez.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(model.isBusy)
+                    let resumable = ready.filter(\.pending).count
+                    if resumable > 0 {
+                        Label("\(resumable) yarım kalan yükleme kaldığı yerden sürecek.", systemImage: "arrow.clockwise.circle").font(.callout).foregroundStyle(.secondary)
+                    }
+                    if ready.contains(where: { UploadPreparer.convertedExtensions.contains(($0.name as NSString).pathExtension.lowercased()) }) {
+                        Label("HEIC dosyaları Commons kabul etmediği için JPEG'e çevrilerek yüklenir.", systemImage: "photo.badge.arrow.down").font(.callout).foregroundStyle(.secondary)
+                    }
                     if let c = model.check { checkResult(c) }
                 }
                 if let first = ready.first {
